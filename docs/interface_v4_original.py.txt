@@ -1,0 +1,464 @@
+"""Interface Streamlit; processamento continua no modulo pipeline."""
+from __future__ import annotations
+
+import copy
+import json
+import tempfile
+
+import cv2
+import uuid
+from pathlib import Path
+
+import streamlit as st
+
+from ironforge.config import ROOT, load_config
+from ironforge.persistence.database import SQLiteRepository
+from ironforge.pipeline.service import reanalyze_from_result, run_analysis
+from ironforge.reporting.video_codec import (
+    VideoEncodingError, convert_legacy_video, validate_video,
+)
+
+st.set_page_config(page_title="IronForge | TCC", page_icon="🏋️", layout="wide")
+st.markdown("""<style>
+.block-container{padding-top:1.8rem;max-width:1250px}
+[data-testid='stMetric']{background:#192c33;border:1px solid #34555b;border-radius:12px;padding:15px}
+</style>""", unsafe_allow_html=True)
+st.title("IronForge")
+st.caption("Análise experimental de movimentos em vídeo • RTMPose real • 2D monocular")
+
+OUTPUT = ROOT / "artifacts"
+OUTPUT.mkdir(parents=True, exist_ok=True)
+repository = SQLiteRepository(OUTPUT / "history.sqlite")
+section = st.sidebar.radio("Navegação", (
+    "Início", "Nova análise", "Histórico", "Configurações e diagnóstico",
+))
+
+def show_summary(result: dict) -> None:
+    """Explica contagem, amplitude, tempos e qualidade tambem quando deu zero."""
+    summary = result.get("summary", {})
+    quality = result["quality"]
+    valid = result["status"] == "completed"
+    complete_label = str(result.get("count", 0)) if valid else (
+        f"{summary.get('complete_reps_observed', 0)}*"
+    )
+    is_crossing = (result["exercise"] == "pull_up" and
+                   result["config"]["analysis"]["pull_up"].get("count_mode") == "bar_crossing")
+    partial_label = str(result.get("partial_count", 0)) if valid else (
+        f"{summary.get('partial_reps_observed', 0)}*"
+    )
+    if not valid:
+        st.warning("*Contagens preliminares: qualidade insuficiente para confirmar os números.")
+    cols = st.columns(4)
+    cols[0].metric("Passagens acima da barra" if is_crossing else "Movimentos observados",
+                   complete_label if is_crossing else summary.get("observed_movements", 0))
+    cols[1].metric("Linha da barra (% da altura)" if is_crossing
+                   else "Repetições completas",
+                   f"{result['config']['analysis']['pull_up'].get('bar_y_fraction', 0) * 100:.0f}%"
+                   if is_crossing else complete_label)
+    cols[2].metric("Subidas sem passagem confirmada" if is_crossing
+                   else "Repetições parciais", summary.get("inconclusive_attempts", "—")
+                   if is_crossing else partial_label)
+    cols[3].metric("Frames com medidas", f"{quality['valid_fraction']:.0%}")
+    m = st.columns(3)
+    duration = summary.get("average_duration_s")
+    amplitude = summary.get("average_amplitude_deg")
+    m[0].metric("Tempo médio até a passagem" if is_crossing else "Tempo médio das completas",
+                f"{duration:.2f} s" if duration is not None else "—")
+    m[1].metric("Amplitude média das completas", f"{amplitude:.1f}°" if amplitude is not None else "—")
+    m[2].metric("Frames interpolados", quality.get("interpolated_samples", 0))
+    if is_crossing:
+        st.caption(f"Faces recuperadas com calibração do próprio vídeo: "
+                   f"{summary.get('face_fallback_samples', 0)} quadros. "
+                   "O queixo não é localizado diretamente pelo modelo COCO17; "
+                   "a contagem depende da estimativa facial e da marcação da barra.")
+        st.caption(f"Diagnóstico: {summary.get('bar_above_samples', 0)} quadros com "
+                   f"marcador acima da linha, {summary.get('bar_below_samples', 0)} abaixo "
+                   f"da margem de rearme e "
+                   f"{summary.get('ignored_short_movements', 0)} movimentos recusados pelo "
+                   "tempo mínimo ou pela subida insuficiente.")
+    if result["exercise"] == "squat":
+        st.caption(f"Tentativas sem retorno observável: {summary.get('inconclusive_attempts', 0)}. "
+                   "Movimento parcial é registrado separadamente de repetição completa.")
+        st.caption("Agachamento: flexão = descida; extensão = subida. "
+                   f"Lado do corpo utilizado: {summary.get('chosen_body_side', '—')}.")
+    else:
+        if is_crossing:
+            bar_y = result["config"]["analysis"]["pull_up"].get("bar_y_fraction")
+            st.caption(f"Contagem: queixo ESTIMADO pela face ultrapassando a linha "
+                       f"manual da barra em {bar_y:.1%} da altura da imagem. "
+                       "A descida completa não é requisito de contagem.")
+        else:
+            st.caption("Contagem angular antiga; não identifica ultrapassagem da barra.")
+    folder = Path(result["artifacts"]["result"]).parent
+    graph = folder / "angle.png"
+    if graph.exists():
+        st.image(str(graph), caption=("Altura estimada do queixo relativa à barra."
+                                      if is_crossing else
+                                      "Ângulo corporal e movimentos observados."))
+    if result["repetitions"]:
+        rows = []
+        for rep in result["repetitions"]:
+            metrics = rep["metrics"]
+            rows.append({
+                "Nº": rep["index"], "Classificação": ("Passagem registrada" if is_crossing
+                    else rep.get("status", "completa")),
+                "Início (s)": round(rep["start"], 2),
+                "Fim (s)": round(rep["end"], 2),
+                "Duração (s)": metrics.get("duration_s"),
+                "Flexão (s)": metrics.get("flexion_time_s"),
+                "Extensão (s)": metrics.get("extension_time_s"),
+                "Amplitude (°)": metrics.get("amplitude_deg"),
+                "Margem acima da barra (%)" if is_crossing else "Ângulo mínimo (°)": (
+                    metrics.get("clearance_percent_frame") if is_crossing else
+                    round(rep["min_angle"], 1) if rep["min_angle"] is not None else None),
+                "Alertas": "; ".join(error["title"] for error in rep["errors"]) or "Nenhum",
+            })
+        st.dataframe(rows, hide_index=True, use_container_width=True)
+    else:
+        st.info("Nenhuma ultrapassagem confirmada. Confira a posição da linha "
+                "da barra e a visibilidade do rosto." if is_crossing else
+                "Não foi identificado movimento completo de ida e volta. "
+                "Veja os motivos abaixo e confira o gráfico de ângulos.")
+    for warning in result["warnings"]:
+        st.caption("• " + warning)
+    st.subheader("Vídeo com mapeamento corporal")
+    video = folder / "annotated.mp4"
+    legacy_converted = folder / "annotated_h264.mp4"
+    playable = None
+    for candidate in (legacy_converted, video):
+        if candidate.is_file():
+            try:
+                validate_video(candidate)
+                playable = candidate
+                break
+            except VideoEncodingError:
+                continue
+    if playable:
+        st.video(str(playable), format="video/mp4")
+        st.download_button("Baixar vídeo anotado H.264", playable.read_bytes(),
+                           file_name="ironforge_anotado_h264.mp4", mime="video/mp4",
+                           key=result["id"] + "video")
+    elif video.exists():
+        st.warning("O vídeo da V3 existe, mas foi exportado em formato incompatível "
+                   "com o navegador (MP4V). Converta abaixo sem rodar RTMPose.")
+        if st.button("Corrigir reprodução deste vídeo (sem executar IA)",
+                     key=result["id"] + "transcode"):
+            try:
+                with st.spinner("Convertendo o vídeo antigo para H.264..."):
+                    converted = convert_legacy_video(video)
+                st.success(f"Vídeo compatível criado: {converted.name}")
+                st.rerun()
+            except Exception as exc:
+                st.error(f"Falha na conversão: {exc}")
+    else:
+        st.error("O arquivo annotated.mp4 não está presente nesta análise. "
+                 "Recalcule pelo Histórico, sem rodar a IA, para regenerá-lo.")
+    for filename, text, mime in (
+        ("report.html", "Baixar relatório detalhado", "text/html"),
+        ("result.json", "Baixar dados JSON", "application/json"),
+        ("repetitions.csv", "Baixar repetições CSV", "text/csv"),
+        ("signals.csv", "Baixar sinais CSV", "text/csv"),
+    ):
+        file = folder / filename
+        if file.exists():
+            st.download_button(text, data=file.read_bytes(), file_name=filename,
+                               mime=mime, key=result["id"] + filename)
+
+
+if section == "Início":
+    st.subheader("Visão geral")
+    history = repository.list()
+    a, b, c = st.columns(3)
+    a.metric("Análises registradas", len(history))
+    b.metric("Agachamentos", sum(x["exercise"] == "squat" for x in history))
+    c.metric("Barras fixas", sum(x["exercise"] == "pull_up" for x in history))
+    st.info("Use **Nova análise** para selecionar um arquivo e executar o pipeline de IA real.")
+    st.write("**Enquadramento**: agachamento — câmera lateral; barra fixa — frontal ou levemente diagonal. "
+             "Um participante por vídeo, câmera fixa, corpo e extremidades visíveis.")
+    st.warning("As regras são experimentais. O sistema não diagnostica lesões e não mede profundidade 3D.")
+
+elif section == "Nova análise":
+    st.subheader("Nova análise")
+    exercise = st.selectbox("Exercício", ("squat", "pull_up"),
+                            format_func=lambda x: "Agachamento (lateral)" if x == "squat" else "Barra fixa (frontal)")
+    col1, col2 = st.columns(2)
+    with col1:
+        device = st.selectbox("Dispositivo", ("cpu", "cuda"))
+    with col2:
+        profile = st.selectbox("Perfil do modelo", ("lightweight", "balanced", "performance"))
+    if device == "cuda":
+        import onnxruntime as ort
+        if "CUDAExecutionProvider" not in ort.get_available_providers():
+            st.error("CUDA nao configurado. Rode instalar_gpu_windows.bat antes de analisar na RTX 3050.")
+            st.caption("Para executar imediatamente sem GPU, selecione CPU. A inferencia sera real, apenas mais lenta.")
+        else:
+            st.caption("CUDA encontrado. O IronForge ainda verificara se o modelo realmente inicializa na GPU.")
+    cfg_defaults = load_config()
+    det_conf = st.slider(
+        "Confiança mínima do detector de pessoas (YOLOX)",
+        min_value=0.50, max_value=0.95,
+        value=float(cfg_defaults["pose"]["detector_score_threshold"]), step=0.05,
+        format="%.2f",
+        help="Aumente para reduzir falsos positivos, como sombras; valores muito altos "
+             "podem fazer a pessoa real desaparecer da análise.",
+    )
+    st.caption(
+        f"YOLOX exige ao menos {det_conf:.0%} de confiança para aceitar uma detecção. "
+        "Isso é diferente da confiança dos pontos corporais RTMPose. "
+        "Para sombras, teste 85% e depois 90%; compare com o vídeo anotado."
+    )
+    defaults = cfg_defaults["analysis"][exercise]
+    with st.expander("Região do atleta (ignorar sombras fora da área)"):
+        use_region = st.checkbox("Ativar região de detecção", value=False)
+        horizontal_region = st.slider("Intervalo horizontal (%)", 0, 100, (5, 95), 1)
+        vertical_region = st.slider("Intervalo vertical (%)", 0, 100, (0, 100), 1)
+        st.caption("Somente pessoas cujo centro da caixa esteja dentro desta região "
+                   "serão enviadas ao RTMPose. Ajustar esta área exige nova inferência.")
+    if exercise == "squat":
+        with st.expander("Critérios experimentais do agachamento (ajustáveis)"):
+            st.caption("Agachamento: a contagem exige descer e retornar perto da posição inicial.")
+            ready_angle = st.slider("Ângulo de extensão inicial (°)", 120, 180,
+                                    int(defaults["ready_angle"]))
+            bottom_angle = st.slider("Ângulo de flexão (°)", 50, 150,
+                                     int(defaults["bottom_angle"]))
+            excursion = st.slider("Variação angular mínima (°)", 10, 80,
+                                  int(defaults["minimum_observed_excursion"]))
+            return_tolerance = st.slider("Tolerância de retorno (°)", 5, 35,
+                                         int(defaults["return_tolerance"]))
+            return_fraction = st.slider("Percentual de retorno para reconhecer movimento",
+                                         50, 95, int(defaults.get("return_fraction", 0.70) * 100), 5,
+                                         help="O movimento é identificado quando recupera essa "
+                                              "fração da excursão. Completo/parcial é avaliado depois.")
+    else:
+        st.info("**Novo método:** conta a subida quando o queixo estimado ultrapassa "
+                "a linha da barra que você marcar; não exige completar o ciclo de descida.")
+        bar_percent = st.slider(
+            "Altura da barra na imagem (% de cima para baixo)",
+            5, 95, 30, 1, help="Aponte a linha para o CENTRO da barra física no vídeo. "
+                                "0% é o topo e 100% a parte inferior do quadro.",
+        )
+        clearance = st.slider("Margem acima da barra (% da imagem)", 0.0, 3.0,
+                              0.5, 0.25,
+                              help="Exige que o queixo estimado fique um pouco acima da "
+                                   "linha marcada para evitar contar ruído.")
+        rearm = st.slider("Margem de descida para liberar a próxima barra (%)",
+                          0.5, 10.0, float(defaults.get("rearm_margin_fraction", 0.010) * 100), 0.5,
+                          help="Depois de contar, é necessário descer abaixo desta "
+                               "margem para contar uma nova subida.")
+        min_ascent = st.slider("Subida mínima para reconhecer passagem (% da imagem)",
+                               0.5, 5.0, float(defaults.get("min_ascent_fraction", 0.020) * 100),
+                               0.1, help="Evita contar pequenas oscilações do rosto como barras.")
+        min_between = st.slider("Tempo mínimo entre passagens (segundos)",
+                                0.20, 1.0, float(defaults.get("min_between_crossings_seconds", 0.30)),
+                                0.05, help="Evita passagens duplicadas por oscilação. "
+                                           "Valores altos podem perder barras rápidas.")
+        confirm_samples = st.slider("Quadros acima da barra para confirmar passagem",
+                                    1, 3, int(defaults.get("confirmation_above_samples", 1)),
+                                    help="1 conta passagem mesmo se o topo durar apenas 1 quadro "
+                                         "de 12 FPS. Use 2 ou 3 se notar falsos positivos.")
+        st.caption("Os ângulos dos cotovelos continuam no relatório, mas não são "
+                   "exigências para contar uma passagem. O COCO17 estima o queixo "
+                   "pela geometria nariz–olhos/orelhas.")
+    kpt_conf = st.slider("Confiança mínima das articulações RTMPose", 0.25, 0.85,
+                         float(cfg_defaults["pose"]["min_confidence"]), 0.05)
+    fps = st.slider("FPS da amostragem", min_value=4, max_value=30,
+                    value=int(cfg_defaults["video"].get("sample_fps", 20)), step=1,
+                    help="20 FPS diminui o risco de perder a passagem em movimentos rápidos; "
+                         "aumenta o tempo de inferência.")
+    upload = st.file_uploader("Vídeo gravado (MP4, MOV, AVI ou MKV)",
+                              type=["mp4", "mov", "avi", "mkv"])
+    if exercise == "pull_up" and upload is not None:
+        st.caption("Prévia: alinhe a linha amarela à barra horizontal real. "
+                   "Escolha o instante em que ela está visível.")
+        if upload.size > 200 * 1024 * 1024:
+            st.warning("Prévia desativada para arquivos acima de 200 MiB. "
+                       "Confirme a altura no vídeo antes de analisar.")
+        else:
+            # Arquivo temporario usado somente para extrair um quadro de prévia.
+            ext = "." + upload.name.rsplit(".", 1)[-1].lower()
+            with tempfile.NamedTemporaryFile(suffix=ext, delete=False) as tmp:
+                preview_file = Path(tmp.name)
+                tmp.write(upload.getbuffer())
+            try:
+                cap = cv2.VideoCapture(str(preview_file))
+                total = cap.get(cv2.CAP_PROP_FRAME_COUNT)
+                preview_fps = max(1, cap.get(cv2.CAP_PROP_FPS))
+                preview_max = max(0.0, (total - 1) / preview_fps)
+                preview_time = st.slider("Quadro para ajustar a linha (segundos)",
+                                         0.0, float(preview_max), 0.0, 0.1,
+                                         key="preview_frame_second") if preview_max > 0.1 else 0.0
+                cap.set(cv2.CAP_PROP_POS_FRAMES, round(preview_time * preview_fps))
+                ok, frame = cap.read()
+                cap.release()
+                if ok:
+                    h, w = frame.shape[:2]
+                    y = round(bar_percent / 100 * h)
+                    cv2.line(frame, (0, y), (w - 1, y), (0, 225, 255), 3)
+                    if use_region:
+                        cv2.rectangle(frame,
+                                      (round(horizontal_region[0] * w / 100),
+                                       round(vertical_region[0] * h / 100)),
+                                      (round(horizontal_region[1] * w / 100),
+                                       round(vertical_region[1] * h / 100)),
+                                      (100, 225, 50), 3)
+                    st.image(cv2.cvtColor(frame, cv2.COLOR_BGR2RGB),
+                             caption="Linha amarela: altura da barra escolhida")
+                else:
+                    st.warning("Não foi possível gerar a prévia; confira o vídeo.")
+            finally:
+                preview_file.unlink(missing_ok=True)
+    authorized = st.checkbox("Confirmo que tenho autorização para analisar este vídeo.")
+    st.caption("No primeiro processamento, os pesos pré-treinados precisarão ser baixados. "
+               "Depois, o processamento é local/offline enquanto os pesos permanecerem em cache.")
+    if st.button("Iniciar análise real", type="primary", disabled=not(upload and authorized)):
+        cfg = load_config()
+        cfg["pose"]["device"] = device
+        cfg["pose"]["model_profile"] = profile
+        cfg["pose"]["detector_score_threshold"] = float(det_conf)
+        cfg["video"]["sample_fps"] = float(fps)
+        cfg["pose"]["min_confidence"] = float(kpt_conf)
+        if use_region:
+            cfg["pose"]["region"] = [horizontal_region[0] / 100,
+                                      vertical_region[0] / 100,
+                                      horizontal_region[1] / 100,
+                                      vertical_region[1] / 100]
+        else:
+            cfg["pose"]["region"] = None
+        rules = cfg["analysis"][exercise]
+        if exercise == "squat":
+            rules["ready_angle"] = float(ready_angle)
+            rules["bottom_angle"] = float(bottom_angle)
+            rules["minimum_observed_excursion"] = float(excursion)
+            rules["return_tolerance"] = float(return_tolerance)
+            rules["return_fraction"] = float(return_fraction / 100)
+            if bottom_angle >= ready_angle:
+                st.error("O ângulo de flexão deve ser menor que o ângulo estendido.")
+                st.stop()
+        else:
+            rules["count_mode"] = "bar_crossing"
+            rules["bar_y_fraction"] = bar_percent / 100.0
+            rules["clearance_margin_fraction"] = clearance / 100.0
+            rules["rearm_margin_fraction"] = rearm / 100.0
+            rules["confirmation_above_samples"] = confirm_samples
+            rules["min_ascent_fraction"] = float(min_ascent / 100)
+            rules["min_between_crossings_seconds"] = float(min_between)
+        uploads = ROOT / "data" / "uploads"
+        uploads.mkdir(parents=True, exist_ok=True)
+        # Nao confiar em nomes arbitrarios enviados pelo navegador.
+        suffix = "." + upload.name.rsplit(".", 1)[-1].lower()
+        if suffix not in (".mp4", ".mov", ".avi", ".mkv"):
+            st.error("Extensao de arquivo nao permitida.")
+            st.stop()
+        source = uploads / f"{uuid.uuid4().hex}{suffix}"
+        if upload.size > 1024 * 1024 * 1024:
+            st.error("Arquivo acima do limite de 1 GiB da interface.")
+            st.stop()
+        source.write_bytes(upload.getbuffer())
+        bar = st.progress(0, "Preparando...")
+        try:
+            with st.spinner("Detectando pessoa, executando RTMPose e gerando evidências..."):
+                result = run_analysis(str(source), exercise, cfg, OUTPUT, repository=repository,
+                                      progress=lambda x: bar.progress(min(100, int(x * 100)),
+                                                                      f"Processando: {x:.0%}"))
+            st.session_state["last_result_id"] = result["id"]
+            if result["status"] == "completed":
+                st.success("Análise concluída. Resultados e evidências abaixo.")
+            else:
+                st.warning("Análise encerrada para revisão. Veja o diagnóstico abaixo.")
+            show_summary(result)
+        except Exception as exc:
+            st.error(f"A análise falhou: {exc}")
+            st.info("Consulte o arquivo status.json da execução e rode `ironforge doctor` no terminal.")
+
+elif section == "Histórico":
+    st.subheader("Histórico local")
+    history = repository.list()
+    if not history:
+        st.info("Ainda não há análises concluídas.")
+    else:
+        options = {f"{x['created_at'][:19]} | {x['exercise']} | {x['status']} | {x['id'][:8]}": x["id"]
+                   for x in history}
+        label = st.selectbox("Selecione uma análise", list(options))
+        result = repository.get(options[label])
+        if result:
+            show_summary(result)
+            with st.expander("Recalcular a análise sem rodar a IA novamente"):
+                st.caption("Utiliza os keypoints reais armazenados no arquivo anterior. "
+                           "Não altera detecções de sombras: para isso é necessária "
+                           "uma nova inferência do detector.")
+                old_cfg = result.get("config") or load_config()
+                original = old_cfg["analysis"][result["exercise"]]
+                with st.form("reanalyze_rules"):
+                    if result["exercise"] == "pull_up":
+                        st.info("Recalcule usando uma linha horizontal da barra, mesmo se "
+                                "a análise antiga usava contagem angular.")
+                        bar_percent = st.slider("Altura da barra (% da imagem)",
+                                                5, 95, int(100 * (
+                                                    original.get("bar_y_fraction") or 0.30)))
+                        clearance = st.slider("Margem de ultrapassagem (%)", 0.0, 3.0,
+                                              float(original.get("clearance_margin_fraction", 0.005) * 100), 0.25)
+                        rearm = st.slider("Margem para nova subida (%)", 0.5, 10.0,
+                                          float(original.get("rearm_margin_fraction", 0.025) * 100), 0.5)
+                        min_ascent = st.slider("Subida mínima (% da imagem)", 0.5, 5.0,
+                                                float(original.get("min_ascent_fraction", 0.020) * 100), 0.1)
+                        min_between = st.slider("Tempo mínimo entre passagens (s)",
+                                                0.20, 1.0,
+                                                float(original.get("min_between_crossings_seconds", 0.30)), 0.05)
+                        confirm_samples = st.slider("Quadros acima para confirmar passagem",
+                                                    1, 3, int(original.get("confirmation_above_samples", 1)))
+                    else:
+                        ready = st.slider("Extensão inicial esperada (°)", 120, 180,
+                                          int(original["ready_angle"]))
+                        flexion = st.slider("Flexão de repetição completa (°)", 50, 150,
+                                            int(original["bottom_angle"]))
+                        minimum = st.slider("Variação mínima observada (°)", 10, 80,
+                                            int(original.get("minimum_observed_excursion", 28)))
+                        tolerance = st.slider("Tolerância do retorno (°)", 5, 35,
+                                              int(original.get("return_tolerance", 18)))
+                        return_fraction = st.slider("Retorno para reconhecer movimento (%)",
+                                                    50, 95, int(original.get("return_fraction", 0.70) * 100), 5)
+                    confidence = st.slider("Confiança mínima de articulação", 0.25, 0.85,
+                                           float(old_cfg["pose"]["min_confidence"]), 0.05)
+                    submitted = st.form_submit_button("Recalcular sinais e relatório")
+                if submitted:
+                    new_cfg = copy.deepcopy(load_config())
+                    new_cfg["pose"].update(old_cfg.get("pose", {}))
+                    new_cfg["video"].update(old_cfg.get("video", {}))
+                    new_cfg["quality"].update(old_cfg.get("quality", {}))
+                    new_cfg["pose"]["min_confidence"] = float(confidence)
+                    new_cfg["analysis"][result["exercise"]].update(original)
+                    new_rules = new_cfg["analysis"][result["exercise"]]
+                    if result["exercise"] == "pull_up":
+                        new_rules["count_mode"] = "bar_crossing"
+                        new_rules["bar_y_fraction"] = bar_percent / 100.0
+                        new_rules["clearance_margin_fraction"] = clearance / 100.0
+                        new_rules["rearm_margin_fraction"] = rearm / 100.0
+                        new_rules["confirmation_above_samples"] = confirm_samples
+                        new_rules["min_ascent_fraction"] = float(min_ascent / 100)
+                        new_rules["min_between_crossings_seconds"] = float(min_between)
+                    else:
+                        new_rules["ready_angle"] = float(ready)
+                        new_rules["bottom_angle"] = float(flexion)
+                        new_rules["minimum_observed_excursion"] = float(minimum)
+                        new_rules["return_tolerance"] = float(tolerance)
+                        new_rules["return_fraction"] = float(return_fraction / 100)
+                    try:
+                        again = reanalyze_from_result(
+                            result["artifacts"]["result"], new_cfg, OUTPUT,
+                            repository=repository,
+                        )
+                        st.success("Nova análise salva sem executar detector ou RTMPose.")
+                        show_summary(again)
+                    except Exception as exc:
+                        st.error(f"Reanálise indisponível: {exc}")
+        else:
+            st.error("Registro encontrado, mas o arquivo de resultado está ausente.")
+
+elif section == "Configurações e diagnóstico":
+    st.subheader("Parâmetros experimentais")
+    st.code(json.dumps(load_config(), indent=2, ensure_ascii=False), language="json")
+    st.write("Altere `configs/default.yaml` para configurar limiares. O programa registra a "
+             "configuração de cada execução dentro do result.json.")
+    st.code(".venv\\Scripts\\python.exe -m ironforge.cli doctor --device cuda", language="powershell")
+    st.write("Dispositivos GPU exigem ONNX Runtime GPU e CUDAExecutionProvider disponíveis. "
+             "Não existe fallback silencioso para CPU.")

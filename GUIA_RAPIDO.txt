@@ -1,0 +1,94 @@
+IRONFORGE V5 - COMO COMEÇAR (WINDOWS)
+
+INSTALAÇÃO NOVA (Python 3.14.4 / 64 bits)
+1. Extraia a V5 em uma pasta propria (por exemplo C:\IronForge_V5).
+2. Execute instalar_windows.bat; se quiser GPU RTX 3050, execute
+   instalar_gpu_windows.bat depois.
+3. Abra iniciar_interface.bat (navegador local).
+4. Clique em Nova analise e selecione o cartao: AGACHAMENTO, BARRA FIXA
+   ou FLEXAO DE BRACOS.
+5. Envie seu video, ajuste os criterios, escolha CPU ou CUDA e autorize.
+6. Confirme a exportacao H.264 no player e veja os CSV e relatorios.
+
+ATUALIZAÇÃO DE V4 SEM PERDER DADOS
+1. Feche o Streamlit.
+2. MANTENHA a pasta V4 original, inclusive .venv, artifacts, data e models.
+3. Extraia o ZIP V5 em outra pasta.
+4. A PARTIR DA PASTA V5, execute:
+   atualizar_v5_sobre_v4.bat "C:\CAMINHO\DA\PASTA_V4"
+5. A atualizacao mescla o YAML, salva backup do codigo e nao remove dados.
+6. Abra iniciar_interface.bat na PASTA V4 atualizada.
+7. Se alguma dependencia faltar: .venv\Scripts\python.exe -m pip install -e .
+8. Rode .venv\Scripts\python.exe -m pytest -q
+
+DIAGNOSTICOS:
+.venv\Scripts\python.exe -m ironforge.cli doctor
+.venv\Scripts\python.exe -m ironforge.cli doctor --device cuda
+
+SEGURANÇA E LIMITACOES
+- Analises antigas nao sao apagadas; banco SQLite preservado.
+- Reanalise usa keypoints armazenados e necessita do video original.
+- Flexoes usam cotovelo, ombro e alinhamento em projecao 2D.
+- Dados artificiais sao usados apenas nos testes, nunca como resultado real.
+- Python 3.14.4, RTX 3050, UI Streamlit e RTMPose reais exigem testes
+  no computador Windows do usuario.
+
+Consulte README.md e ATUALIZACAO_V4_PARA_V5.md.
+
+----------------------------------------------------------------------
+IRONFORGE - INICIO RAPIDO (WINDOWS)
+
+1) Instale Python 3.14.4 de 64 bits em:
+   https://www.python.org/downloads/release/python-3144/
+
+2) Execute instalar_windows.bat com internet.
+
+3) Para NVIDIA RTX 3050 e aceleracao CUDA, execute instalar_gpu_windows.bat
+   APOS instalar_windows.bat. Este passo requer download de pacotes grandes.
+
+4) Execute iniciar_interface.bat. Abre a interface no navegador.
+
+5) Envie um video de UMA pessoa, selecione agachamento ou barra fixa
+   e clique em Iniciar analise real. Os modelos de IA baixam na primeira vez.
+
+6) Abra Historico para ver relatorio, video anotado e CSV/JSON.
+
+ERROS? Abra um terminal nesta pasta e rode:
+.venv\Scripts\python.exe -m ironforge.cli doctor
+
+Leia README.md e docs/ para detalhes e limitacoes cientificas.
+
+PARA DIAGNOSTICAR NVIDIA CUDA:
+.venv\Scripts\python.exe -m ironforge.cli doctor --device cuda
+
+V3 — BARRA FIXA POR PASSAGEM DO QUEIXO ESTIMADO:
+- Em Nova analise, marque a ALTURA DA BARRA usando a linha amarela da previa.
+- Conta cada ultrapassagem, sem exigir retornar ao angulo inicial dos bracos.
+- Para contar novamente precisa descer abaixo da margem de rearme.
+- Se o rosto desaparece do modelo, uma passagem pode nao ser reconhecida.
+- Em Historico > Recalcular, mova a linha da barra sem rodar GPU novamente.
+- Leia docs/contagem_barra_v3.md e ALTERACOES_V3.md.
+
+CONTAGEM E RELATORIOS DO AGACHAMENTO:
+- Agora aparecem repeticoes completas, parciais, tentativas inconclusivas,
+  tempos, amplitudes, angulos, graficos e avisos por repeticao.
+- Abra Historico e escolha "Recalcular a analise sem rodar a IA novamente"
+  para ajustar os criterios usando os keypoints ja salvos.
+- Leia docs/movimentos_e_contagem.md antes de interpretar os resultados.
+
+ATUALIZACAO: substitua somente os arquivos do programa. PRESERVE .venv,
+artifacts e data. Nao e preciso reinstalar CUDA nem bibliotecas para editar
+codigo e limiares. Feche e abra a interface para usar as alteracoes.
+
+
+V4 - ATUALIZACAO DE V3 EXISTENTE COM RTX 3050:
+1. Feche o Streamlit.
+2. Copie V4 sobre a pasta atual. Preserve .venv, data, artifacts e models.
+3. Execute atualizar_v4_windows.bat (instala somente imageio-ffmpeg).
+4. Inicie iniciar_interface.bat. No Historico, converta MP4V antigo sem IA.
+5. Para diagnosticar contagem: confira FPS 20, linha da barra, margem de rearme,
+   subida minima, tempo minimo entre passagens e grafico de rosto x barra.
+6. Marque a regiao do atleta se a sombra gerar mais de uma pessoa.
+
+A referencia de queixo e estimada: o COCO17 nao fornece keypoint do queixo.
+A contagem de movimentos e experimental; compare com o video original.

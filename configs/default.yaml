@@ -1,0 +1,61 @@
+# Todos os limites abaixo sao experimentais e precisam de validacao em videos anotados.
+video:
+  sample_fps: 20.0
+  max_duration_seconds: 300
+  min_width: 180
+  min_height: 180
+pose:
+  device: cpu  # cpu | cuda. CUDA exige ONNX Runtime GPU instalado e provedor disponivel.
+  model_profile: lightweight
+  min_confidence: 0.45  # Confiança mínima dos pontos corporais do RTMPose
+  detector_score_threshold: 0.85  # Confiança mínima para YOLOX reconhecer uma pessoa; padrão da biblioteca = 0.70
+  region: null  # [esquerda, topo, direita, baixo] normalizados; ignora sombra fora da area
+quality:
+  minimum_valid_fraction: 0.60
+  maximum_gap_seconds: 0.30
+  smoothing_window: 3
+  max_multiple_person_frames: 1
+analysis:
+  min_stable_samples: 2
+  squat:
+    minimum_observed_excursion: 28.0  # Grau de variacao necessario para detectar ida e volta
+    return_fraction: 0.70  # retorno de 70% do trajeto para reconhecer ida/volta; validade avaliada separadamente
+    return_tolerance: 18.0  # Distancia maxima do angulo inicial para confirmar retorno
+    reversal_delta: 12.0  # Mudanca minima no fundo para reconhecer subida
+    ready_angle: 155.0
+    bottom_angle: 130.0
+    minimum_depth_angle: 100.0
+    maximum_trunk_lean: 45.0
+    minimum_duration: 0.8
+    maximum_duration: 9.0
+  pull_up:
+    count_mode: bar_crossing  # conta ultrapassagem do queixo estimado na linha da barra
+    bar_y_fraction: null  # OBRIGATORIO marcar a linha no video; 0 topo, 1 rodape
+    clearance_margin_fraction: 0.005  # 0.5% da altura acima da linha
+    rearm_margin_fraction: 0.010  # 1.0% abaixo para habilitar proxima repeticao
+    min_between_crossings_seconds: 0.30
+    min_ascent_fraction: 0.020  # subida minima observada antes de contar, 2.0% da altura
+    confirmation_above_samples: 1  # Uma amostra clara basta; evita perder topo rapido em 12 FPS
+    minimum_observed_excursion: 30.0
+    return_tolerance: 18.0
+    reversal_delta: 12.0
+    ready_angle: 155.0
+    top_angle: 115.0
+    minimum_range_angle: 55.0
+    maximum_asymmetry: 25.0
+    minimum_duration: 0.8
+    maximum_duration: 12.0
+  push_up:
+    # Angulos internos do cotovelo; vista lateral, camera fixa e corpo inteiro.
+    ready_angle: 155.0  # Extensao inicial exigida
+    bottom_angle: 105.0  # Angulo maximo no ponto inferior (quanto menor, mais flexionado)
+    minimum_observed_excursion: 20.0  # Movimento minimo para iniciar contagem
+    minimum_range_angle: 45.0  # Amplitude minima para repeticao completa
+    reversal_delta: 9.0  # Histerese angular para confirmar inversao da descida
+    return_fraction: 0.78  # Ida e volta reconhecida apos recuperar 78% do trajeto
+    return_tolerance: 12.0  # Aceita retornar ate 12 graus abaixo da extensao de referencia
+    minimum_shoulder_descent_fraction: 0.015  # 1.5% da altura do quadro
+    maximum_body_deviation: 22.0  # Desvio 2D do alinhamento ombro-quadril-tornozelo
+    maximum_asymmetry: 30.0  # Diferenca bilateral (quando ambos os bracos visiveis)
+    minimum_duration: 0.70
+    maximum_duration: 12.0

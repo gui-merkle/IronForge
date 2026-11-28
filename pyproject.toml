@@ -1,0 +1,37 @@
+[build-system]
+requires = ["hatchling>=1.27"]
+build-backend = "hatchling.build"
+
+[project]
+name = "ironforge-tcc"
+version = "0.5.0"
+description = "Analise experimental 2D de agachamento, barra fixa e flexao de bracos com RTMPose"
+requires-python = ">=3.14,<3.15"
+dependencies = [
+  "numpy>=2.2,<3",
+  "opencv-contrib-python>=4.11,<5",
+  "onnxruntime==1.31.0",
+  "rtmlib==0.0.16",
+  "PyYAML>=6,<7",
+  "streamlit>=1.45,<2",
+  "imageio-ffmpeg>=0.6,<1",
+]
+
+[project.optional-dependencies]
+dev = ["pytest>=8,<10", "ruff>=0.11,<1"]
+
+[project.scripts]
+ironforge = "ironforge.cli:main"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/ironforge"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["src"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py314"
+[tool.ruff.lint]
+select = ["E4", "E7", "E9", "F", "B"]

@@ -1,0 +1,631 @@
+Prompt de desenvolvimento em etapas — IronForge
+Este documento transforma o projeto inicial do TCC “IronForge — Sistema de Análise de Movimentos em Exercícios Físicos por Meio de Visão Computacional Utilizando Python” em instruções de desenvolvimento para um agente de programação.
+Como usar
+Crie ou abra o repositório do projeto.
+Envie primeiro o Prompt-base ao agente de programação.
+Depois, envie uma etapa por vez, na ordem apresentada.
+Só avance quando os testes e critérios de aceite da etapa atual estiverem atendidos.
+Se uma etapa falhar, peça ao agente para diagnosticar e corrigir a causa sem avançar para a próxima.
+Essa execução incremental é intencional: a validade do TCC depende primeiro do pipeline científico funcionar com vídeo real. A interface deve ser construída sobre esse núcleo, e não esconder um processamento simulado.
+---
+1. Prompt-base
+Copie o bloco abaixo antes de iniciar as etapas.
+```text
+Você atuará como engenheiro de software Python e especialista em visão computacional para desenvolver o IronForge, protótipo de TCC para análise de exercícios físicos por vídeo monocular.
+
+OBJETIVO DO PRODUTO
+
+Construir uma aplicação local em Python que processe o vídeo de uma única pessoa executando agachamento ou barra fixa, estime os pontos corporais com RTMPose/MMPose, extraia métricas biomecânicas 2D, conte repetições com máquina de estados e histerese, identifique erros por regras explicáveis e gere um relatório rastreável com métricas, gráficos, frames-chave e vídeo anotado.
+
+ESCOPO OBRIGATÓRIO
+
+- Uma câmera fixa e análise monocular 2D.
+- Somente uma pessoa por vídeo.
+- Exercícios iniciais: agachamento e barra fixa.
+- Entrada principal: arquivo de vídeo gravado.
+- Estimativa de pose real por RTMPose no ecossistema MMPose.
+- Execução em CPU e, quando disponível, GPU CUDA.
+- Processamento offline; tempo real ao vivo é melhoria futura e não requisito do MVP.
+- Aplicação local com interface em Streamlit e execução alternativa por CLI.
+- Histórico local em SQLite.
+- Relatórios em HTML e JSON; CSV para dados tabulares; vídeo MP4 anotado.
+- Interface e textos em português do Brasil.
+
+DELIMITAÇÕES CIENTÍFICAS
+
+- Não diagnosticar lesões, doenças ou condições clínicas.
+- Apresentar o resultado como apoio técnico experimental, não como substituto de avaliação profissional.
+- Não inferir profundidade 3D a partir de coordenadas 2D.
+- Não avaliar aspectos que o enquadramento escolhido não permite observar com confiabilidade.
+- A menção a flexão no texto-base não amplia o escopo: implemente apenas agachamento e barra fixa.
+- Limiares biomecânicos devem ser configuráveis, identificados como experimentais e acompanhados de justificativa/documentação. Não apresente um número arbitrário como verdade clínica.
+- Cada erro detectado deve conter regra acionada, valor medido, limiar usado, instante do vídeo e frame de evidência.
+
+REGRAS DE ENGENHARIA
+
+- Não use métricas, keypoints ou relatórios simulados no fluxo final.
+- Um adaptador falso pode existir apenas em testes automatizados e deve ser claramente nomeado como fake/test double.
+- Não treine um modelo próprio no MVP; use pesos pré-treinados do RTMPose.
+- Antes de instalar dependências OpenMMLab, detecte sistema operacional, versão do Python, presença de CUDA e GPU. Consulte a matriz oficial de compatibilidade entre PyTorch, CUDA, MMCV, MMEngine, MMDetection e MMPose. Não combine versões “latest” sem validar compatibilidade.
+- Prefira Python 3.10 ou 3.11, escolhendo a versão efetivamente compatível com a matriz identificada.
+- Centralize parâmetros em configs/default.yaml e permita sobrescrita por variáveis de ambiente ou argumentos de CLI.
+- Separe domínio, infraestrutura, interface, persistência e processamento de vídeo.
+- O núcleo de análise não pode depender do Streamlit.
+- Use type hints, docstrings nas APIs públicas, logging estruturado e tratamento de erros compreensível.
+- Salve artefatos gerados em diretórios ignorados pelo Git. Não versionar vídeos pessoais, checkpoints grandes, banco local, relatórios de execução ou segredos.
+- Preserve a proporção do vídeo e os timestamps originais. Se reduzir a taxa de amostragem, mantenha a relação correta entre frame processado e tempo real.
+- A taxa de amostragem deve ser configurável. Não fixe 6 FPS como regra: isso pode prejudicar cadência e movimentos rápidos. Registre a taxa usada no relatório.
+- Interpole somente lacunas curtas e configuráveis. Nunca invente trajetórias longas quando houver perda de detecção.
+- Rejeite ou sinalize análise de baixa qualidade quando faltarem keypoints essenciais, houver mais de uma pessoa ou o enquadramento estiver inadequado.
+- Funções geométricas e máquinas de estado devem ter testes unitários independentes do modelo de IA.
+- Use sementes e configurações determinísticas quando possível e registre as versões do ambiente.
+
+ARQUITETURA DE REFERÊNCIA
+
+ironforge/
+  pyproject.toml
+  README.md
+  .gitignore
+  .env.example
+  configs/
+    default.yaml
+  src/ironforge/
+    __init__.py
+    config.py
+    cli.py
+    domain/
+      models.py
+      enums.py
+    video/
+      reader.py
+      validator.py
+    pose/
+      base.py
+      mmpose_rtmpose.py
+      keypoints.py
+    signals/
+      geometry.py
+      smoothing.py
+      quality.py
+    analyzers/
+      base.py
+      state_machine.py
+      squat.py
+      pull_up.py
+    pipeline/
+      service.py
+    reporting/
+      annotated_video.py
+      charts.py
+      report.py
+    persistence/
+      database.py
+      repositories.py
+    ui/
+      app.py
+  tests/
+    unit/
+    integration/
+    fixtures/
+  data/
+    .gitkeep
+  artifacts/
+    .gitkeep
+  docs/
+    architecture.md
+    environment.md
+    validation_protocol.md
+
+Você pode ajustar nomes e agrupamentos se justificar tecnicamente, mas mantenha baixo acoplamento e a separação entre o motor de análise e a interface.
+
+MODELO DE DADOS MÍNIMO
+
+- VideoMetadata: caminho, nome, largura, altura, FPS original, quantidade de frames, duração e hash do arquivo.
+- KeypointObservation: frame, timestamp, articulação, x, y e confiança.
+- PoseFrame: frame, timestamp, caixa da pessoa, keypoints e indicador de qualidade.
+- AnalysisRequest: vídeo, exercício, perfil de configuração, identificador opcional e anônimo do participante.
+- Repetition: índice, início, fim, duração, estado, amplitude, métricas e erros.
+- DetectedError: código, título, descrição, valor observado, operador, limiar, unidade, severidade, timestamp e frame de evidência.
+- AnalysisResult: metadados, configuração, versões dos modelos, desempenho, qualidade, repetições, resumo, alertas e caminhos dos artefatos.
+
+PIPELINE OBRIGATÓRIO
+
+1. Validar arquivo, codec, duração, resolução e exercício selecionado.
+2. Ler o vídeo e gerar frames com timestamp correto.
+3. Detectar/selecionar uma única pessoa.
+4. Executar RTMPose e armazenar coordenadas e confiança.
+5. Mapear keypoints para um esquema interno estável.
+6. Aplicar controle de confiança, rejeição de outliers e suavização temporal.
+7. Calcular ângulos e sinais derivados.
+8. Segmentar repetições com máquina de estados e histerese.
+9. Calcular métricas por repetição.
+10. Aplicar regras explicáveis específicas do exercício.
+11. Gerar vídeo anotado, gráficos, relatório e persistir o resultado.
+
+EXIGÊNCIAS DE RASTREABILIDADE
+
+- Registrar config e checkpoint exatos do modelo.
+- Registrar dispositivo de inferência, versões, FPS original, FPS analisado e tempo total.
+- Manter dados brutos de keypoints separados dos sinais suavizados.
+- Associar cada repetição aos frames de início, transição e fim.
+- Associar cada erro ao frame e aos valores que causaram a decisão.
+- Possibilitar reprocessar o mesmo vídeo com outra configuração sem sobrescrever a execução anterior.
+
+FORMATO DE TRABALHO EM CADA ETAPA
+
+Antes de alterar código:
+1. Inspecione o estado atual do repositório.
+2. Apresente um plano curto da etapa e os arquivos que pretende alterar.
+3. Informe riscos ou bloqueios reais. Faça perguntas somente quando a resposta mudar materialmente a arquitetura ou não houver alternativa segura.
+
+Durante a implementação:
+1. Implemente apenas o escopo da etapa solicitada.
+2. Não apague mudanças existentes sem justificativa e autorização.
+3. Crie ou atualize testes junto com o código.
+4. Use dados sintéticos apenas nos testes de unidade; identifique-os claramente.
+
+Ao concluir:
+1. Execute testes, lint e o smoke test aplicável.
+2. Corrija falhas causadas pela implementação antes de encerrar.
+3. Entregue: resumo objetivo, arquivos alterados, comandos executados, resultados dos testes, limitações atuais e próximo passo recomendado.
+4. Não declare que algo funciona sem apresentar a evidência da execução.
+5. Pare ao final da etapa e aguarde autorização para continuar.
+```
+---
+2. Etapa 0 — Diagnóstico do ambiente e decisões técnicas
+```text
+Considere integralmente o Prompt-base do IronForge.
+
+Execute somente a ETAPA 0: diagnóstico e planejamento técnico verificável.
+
+TAREFAS
+
+1. Inspecione o repositório sem presumir que ele está vazio.
+2. Detecte e registre:
+   - sistema operacional;
+   - versão e arquitetura do Python;
+   - CPU;
+   - GPU, driver e CUDA, se existirem;
+   - FFmpeg;
+   - espaço disponível relevante;
+   - ferramentas de ambiente virtual disponíveis.
+3. Consulte a documentação oficial e proponha uma matriz compatível para PyTorch, CUDA/CPU, MMEngine, MMCV, MMDetection (se necessário) e MMPose/RTMPose.
+4. Decida se o detector de pessoa será o integrado ao pipeline do MMPose ou um componente explícito. Para o MVP de pessoa única, evite introduzir YOLO sem necessidade demonstrada.
+5. Produza docs/environment.md com comandos separados para CPU e GPU, incluindo diagnóstico de instalação.
+6. Produza docs/architecture.md com componentes, responsabilidades, fluxo de dados e decisões técnicas.
+7. Defina critérios mensuráveis do MVP, sem inventar resultados:
+   - processar um vídeo real de agachamento;
+   - processar um vídeo real de barra fixa;
+   - gerar keypoints, repetições, métricas, relatório e vídeo anotado;
+   - repetir uma análise com resultado determinístico ou explicar pequenas variações;
+   - executar em CPU, mesmo que com menor desempenho.
+
+NÃO FAÇA AINDA
+
+- Não implemente interface.
+- Não implemente regras biomecânicas.
+- Não baixe modelos grandes sem explicar tamanho, origem e necessidade.
+- Não escolha versões incompatíveis apenas para usar as versões mais recentes.
+
+CRITÉRIOS DE ACEITE
+
+- Ambiente e arquitetura documentados.
+- Matriz de dependências justificada por fontes oficiais.
+- Riscos de Windows/Linux, CPU/GPU e instalação descritos.
+- Próxima etapa pode começar sem decisões essenciais em aberto.
+```
+---
+3. Etapa 1 — Estrutura do projeto e fundações
+```text
+Considere integralmente o Prompt-base e as decisões registradas na Etapa 0.
+
+Execute somente a ETAPA 1: criar a fundação executável do projeto.
+
+TAREFAS
+
+1. Crie a estrutura modular definida no projeto, ajustando-a apenas se houver justificativa.
+2. Configure pyproject.toml, pytest e Ruff.
+3. Crie .gitignore para ambientes, caches, pesos, vídeos, banco e artifacts.
+4. Implemente carregamento tipado de configs/default.yaml, com validação e mensagens úteis.
+5. Implemente os modelos de domínio mínimos sem dependência de Streamlit.
+6. Crie interfaces/protocolos para:
+   - PoseEstimator;
+   - ExerciseAnalyzer;
+   - AnalysisRepository;
+   - ReportGenerator.
+7. Crie uma CLI mínima com comandos help, doctor e analyze ainda sem processar o pipeline completo.
+8. Implemente o comando doctor para verificar importações, FFmpeg/OpenCV, dispositivo e diretórios.
+9. Escreva testes unitários para configuração e modelos de domínio.
+10. Atualize o README com instalação e execução do doctor.
+
+CRITÉRIOS DE ACEITE
+
+- Instalação do projeto em modo editável funciona.
+- ironforge --help funciona.
+- ironforge doctor apresenta diagnóstico legível e retorna código de saída diferente de zero quando falta dependência obrigatória.
+- Testes e lint passam.
+- Nenhum dado de análise é ficticiamente apresentado como real.
+```
+---
+4. Etapa 2 — Ingestão, amostragem e validação do vídeo
+```text
+Considere integralmente o Prompt-base e o código concluído nas etapas anteriores.
+
+Execute somente a ETAPA 2: ingestão e controle de qualidade do vídeo.
+
+TAREFAS
+
+1. Implemente leitura segura de MP4/MOV/AVI com OpenCV e, quando necessário, FFmpeg.
+2. Extraia VideoMetadata, incluindo hash, FPS, resolução, duração e codec quando disponível.
+3. Implemente um iterador de frames que preserve frame original e timestamp.
+4. Implemente amostragem configurável sem alterar a linha do tempo original.
+5. Valide arquivo vazio/corrompido, duração máxima, resolução mínima e codecs não suportados.
+6. Gere um diagnóstico inicial de captura: orientação, resolução, luminosidade aproximada e porcentagem de frames legíveis. Marque essas verificações como heurísticas.
+7. Não redimensione destrutivamente o original. Calcule dimensões de inferência preservando proporção.
+8. Adicione comando CLI inspect-video.
+9. Crie testes com um vídeo sintético curto gerado como fixture de teste, sem armazenar material pessoal.
+
+CRITÉRIOS DE ACEITE
+
+- O comando inspect-video exibe metadados corretos de um vídeo conhecido.
+- A quantidade de frames amostrados e seus timestamps são testados.
+- Vídeos inválidos produzem erros úteis e não stack traces brutos para o usuário.
+- Testes e lint passam.
+```
+---
+5. Etapa 3 — Estimativa de pose real com RTMPose
+```text
+Considere integralmente o Prompt-base e o código concluído nas etapas anteriores.
+
+Execute somente a ETAPA 3: integrar estimativa de pose real RTMPose/MMPose.
+
+TAREFAS
+
+1. Implemente MMPoseRTMPoseEstimator atrás da interface PoseEstimator.
+2. Use configuração e checkpoint oficiais identificados na Etapa 0.
+3. Permita escolher cpu ou cuda por configuração, com fallback explícito e registrado — nunca silencioso.
+4. Faça download/cache de pesos de maneira documentada e verificável. Registre origem e hash quando possível.
+5. Converta a saída do MMPose para o esquema interno PoseFrame/KeypointObservation.
+6. Implemente seleção da pessoa principal. Se houver múltiplas pessoas relevantes, interrompa ou marque o vídeo como inválido, conforme configuração.
+7. Salve keypoints brutos em JSON ou Parquet, sem suavização.
+8. Meça tempo total, latência média por frame e FPS de inferência.
+9. Crie um smoke test manual com um vídeo real autorizado e um teste de integração separado, que possa ser ignorado quando os pesos não estiverem disponíveis.
+10. Gere uma imagem ou pequeno vídeo de diagnóstico com esqueleto sobreposto para confirmar visualmente o mapeamento.
+
+NÃO FAÇA AINDA
+
+- Não conte repetições.
+- Não detecte erros biomecânicos.
+- Não use keypoints fabricados para demonstrar o fluxo real.
+
+CRITÉRIOS DE ACEITE
+
+- Um vídeo real produz keypoints reais com timestamps.
+- O modelo, checkpoint, dispositivo e versões são registrados na saída.
+- O esqueleto anotado está alinhado visualmente ao corpo em uma inspeção básica.
+- O código funciona em CPU; GPU é aceleração opcional.
+- Falhas de download, incompatibilidade ou falta de memória produzem diagnóstico acionável.
+```
+---
+6. Etapa 4 — Geometria, qualidade e sinais temporais
+```text
+Considere integralmente o Prompt-base e o código concluído nas etapas anteriores.
+
+Execute somente a ETAPA 4: transformar keypoints em sinais confiáveis.
+
+TAREFAS
+
+1. Implemente cálculo robusto de ângulo por três pontos, com produto escalar, clipping numérico e tratamento de pontos ausentes.
+2. Implemente sinais necessários:
+   - ângulos de joelho, quadril, cotovelo e inclinação do tronco;
+   - deslocamentos verticais e horizontais normalizados;
+   - velocidade e duração a partir de timestamps;
+   - medidas de confiança e completude.
+3. Mantenha séries brutas e séries processadas separadas.
+4. Implemente:
+   - limiar mínimo de confiança por articulação;
+   - rejeição de outliers;
+   - interpolação apenas de lacunas curtas;
+   - suavização temporal configurável.
+5. Evite filtros que criem atraso excessivo ou apaguem extremos. Documente o efeito do filtro escolhido.
+6. Crie um índice de qualidade por frame e por análise, decompondo os fatores usados em vez de produzir uma nota opaca.
+7. Escreva testes unitários com geometrias conhecidas (0°, 45°, 90°, 180°), dados ausentes, ruído e lacunas.
+8. Gere gráficos comparando sinal bruto e suavizado para inspeção.
+
+CRITÉRIOS DE ACEITE
+
+- Cálculos angulares passam em casos conhecidos com tolerância documentada.
+- Frames de baixa confiança não geram métricas enganosas.
+- Lacunas longas permanecem ausentes e são reportadas.
+- Gráficos deixam visível o impacto da suavização.
+- Testes e lint passam.
+```
+---
+7. Etapa 5 — Analisador de agachamento
+```text
+Considere integralmente o Prompt-base e o código concluído nas etapas anteriores.
+
+Execute somente a ETAPA 5: análise de agachamento em visão lateral.
+
+TAREFAS
+
+1. Defina e documente os keypoints essenciais para agachamento lateral.
+2. Selecione automaticamente o lado corporal mais confiável ou permita configurar o lado. Registre a decisão.
+3. Implemente máquina de estados com histerese, por exemplo:
+   - EM_PE;
+   - DESCENDO;
+   - FUNDO;
+   - SUBINDO;
+   - repetição concluída ou inválida.
+4. Use ângulo do joelho e sinais auxiliares para transições, sem depender de um único frame.
+5. Rejeite movimentos incompletos que não encerram um ciclo.
+6. Calcule por repetição:
+   - início, fundo e fim;
+   - duração total, descida e subida;
+   - menor e maior ângulo do joelho;
+   - amplitude angular;
+   - inclinação máxima do tronco;
+   - qualidade/confiança dos dados.
+7. Implemente inicialmente apenas regras defensáveis na vista lateral:
+   - profundidade/amplitude insuficiente;
+   - inclinação de tronco acima do limiar experimental;
+   - execução rápida ou lenta fora da faixa configurada, descrita como cadência observada, não diagnóstico.
+8. Não implemente valgo dinâmico dos joelhos usando somente visão lateral.
+9. Cada regra deve retornar evidência completa e possuir testes de fronteira no limiar.
+10. Gere um gráfico com estados, ângulo principal, limiares e repetições marcadas.
+
+CRITÉRIOS DE ACEITE
+
+- Sinais sintéticos testam zero, uma, várias, parcial e oscilação próxima ao limiar sem contagem duplicada.
+- Um vídeo real autorizado gera segmentação inspecionável.
+- Alterar limiares em configuração muda o resultado de maneira previsível.
+- Toda classificação possui valores e frames de evidência.
+```
+---
+8. Etapa 6 — Analisador de barra fixa
+```text
+Considere integralmente o Prompt-base e o código concluído nas etapas anteriores.
+
+Execute somente a ETAPA 6: análise de barra fixa em visão frontal ou levemente diagonal.
+
+TAREFAS
+
+1. Defina e documente os keypoints essenciais para barra fixa.
+2. Implemente sinais bilaterais de cotovelo, posição relativa entre punhos, ombros e cabeça, deslocamento vertical do tronco e balanço horizontal normalizado.
+3. Não presuma que a barra é um keypoint corporal. Se não houver detector explícito da barra, descreva a amplitude com base nos sinais corporais observáveis e registre essa limitação.
+4. Implemente máquina de estados com histerese, por exemplo:
+   - EXTENDIDO;
+   - SUBINDO;
+   - TOPO;
+   - DESCENDO;
+   - repetição concluída ou inválida.
+5. Exija retorno controlado à posição inicial para concluir o ciclo.
+6. Calcule por repetição:
+   - início, topo e fim;
+   - duração de subida e descida;
+   - menor e maior ângulo de cotovelo;
+   - amplitude bilateral;
+   - assimetria observável;
+   - deslocamento horizontal normalizado;
+   - confiança dos keypoints.
+7. Implemente regras iniciais:
+   - amplitude incompleta conforme limiares experimentais;
+   - falta de extensão final;
+   - balanço horizontal excessivo, claramente apresentado como aproximação 2D;
+   - assimetria relevante somente quando ambos os lados estiverem suficientemente visíveis.
+8. Cada regra deve fornecer evidência completa e testes de fronteira.
+9. Gere gráfico com estados, ângulos, limiares e repetições.
+
+CRITÉRIOS DE ACEITE
+
+- Testes cobrem ciclo completo, parcial, pausa no topo, ruído e baixa confiança.
+- Não há contagem duplicada perto dos limiares.
+- Um vídeo real autorizado produz segmentação verificável.
+- Limitações da ausência de profundidade e da não detecção explícita da barra aparecem no relatório.
+```
+---
+9. Etapa 7 — Pipeline completo e artefatos de relatório
+```text
+Considere integralmente o Prompt-base e o código concluído nas etapas anteriores.
+
+Execute somente a ETAPA 7: integrar o pipeline e gerar artefatos interpretáveis.
+
+TAREFAS
+
+1. Implemente AnalysisPipelineService orquestrando todas as etapas sem depender da interface.
+2. Permita execução pela CLI:
+   ironforge analyze --video CAMINHO --exercise squat|pull_up --config CAMINHO
+3. Crie um diretório único por execução, identificado por UUID e timestamp.
+4. Gere:
+   - result.json com todos os resultados e metadados;
+   - repetitions.csv;
+   - keypoints_raw em formato apropriado;
+   - signals.csv;
+   - gráficos PNG;
+   - frames de evidência;
+   - vídeo MP4 anotado;
+   - report.html autocontido ou com caminhos relativos estáveis.
+5. No vídeo anotado, exiba esqueleto, confiança essencial, estado atual, contador e avisos sem ocultar o movimento.
+6. No relatório, apresente:
+   - resumo da captura e configuração;
+   - qualidade dos dados;
+   - repetições válidas, parciais e inválidas;
+   - métricas agregadas e por repetição;
+   - erros com evidência;
+   - desempenho do sistema;
+   - limitações e aviso de uso experimental.
+7. Trate cancelamento/falha sem deixar resultado com status falsamente concluído.
+8. Implemente progresso por callbacks/eventos para uso futuro pela interface.
+9. Crie teste end-to-end pequeno e documente o smoke test real.
+
+CRITÉRIOS DE ACEITE
+
+- Um único comando processa um vídeo autorizado do início ao fim.
+- Relatório, JSON, CSV, frames e vídeo anotado concordam entre si.
+- Resultados parciais/falhos têm status e mensagem claros.
+- Reprocessar não sobrescreve análise anterior.
+- Testes e lint passam.
+```
+---
+10. Etapa 8 — Persistência e interface Streamlit
+```text
+Considere integralmente o Prompt-base e o código concluído nas etapas anteriores.
+
+Execute somente a ETAPA 8: persistência SQLite e interface local em Streamlit.
+
+TAREFAS
+
+1. Modele SQLite com migração/versionamento simples para:
+   - análises;
+   - vídeos/metadados sem duplicar arquivos desnecessariamente;
+   - repetições;
+   - erros;
+   - artefatos;
+   - configurações/versões utilizadas.
+2. Use camada de repositório; a UI não deve executar SQL diretamente.
+3. Implemente páginas/áreas:
+   - Início/Dashboard;
+   - Nova análise;
+   - Processamento e progresso;
+   - Resultado/Relatório;
+   - Histórico;
+   - Configurações e diagnóstico.
+4. Em Nova análise:
+   - upload/seleção de vídeo;
+   - seleção de agachamento ou barra fixa;
+   - instruções de posicionamento da câmera;
+   - perfil de configuração;
+   - confirmação de uso autorizado do vídeo.
+5. Em Resultado:
+   - reproduzir original e anotado;
+   - exibir resumo, gráficos, tabela de repetições e evidências;
+   - permitir baixar JSON, CSV, HTML e vídeo anotado.
+6. Em Histórico:
+   - listar, filtrar, abrir e reprocessar;
+   - excluir registro somente com confirmação;
+   - informar se arquivos associados serão preservados ou removidos.
+7. Não bloqueie a interface sem feedback durante processamento; use o mecanismo mais seguro compatível com Streamlit e o escopo local.
+8. Sanitizar nomes de arquivo e impedir path traversal.
+9. Criar testes da camada de persistência e das funções de apresentação que não dependam do navegador.
+
+CRITÉRIOS DE ACEITE
+
+- Fluxo completo funciona pela UI com um vídeo autorizado.
+- Reiniciar a aplicação preserva o histórico.
+- Abrir uma análise antiga recupera os artefatos corretos.
+- Exclusão exige confirmação e não remove arquivos fora do diretório da análise.
+- A CLI continua funcionando sem Streamlit.
+```
+---
+11. Etapa 9 — Validação experimental do TCC
+```text
+Considere integralmente o Prompt-base e o código concluído nas etapas anteriores.
+
+Execute somente a ETAPA 9: criar ferramentas de validação, sem fabricar resultados.
+
+TAREFAS
+
+1. Defina em docs/validation_protocol.md um protocolo reproduzível para vídeos autorizados e anonimizados.
+2. Crie esquema CSV para referência humana contendo:
+   - vídeo;
+   - exercício;
+   - contagem real;
+   - intervalos das repetições;
+   - validade por repetição;
+   - erros observados por checklist;
+   - anotador e observações.
+3. Implemente importação e validação dessas anotações.
+4. Implemente métricas:
+   - erro absoluto e MAE da contagem;
+   - precisão, recall e F1 de eventos/repetições com tolerância temporal documentada;
+   - precisão, recall, F1 e matriz de confusão por regra de erro;
+   - taxa de frames/keypoints inválidos;
+   - FPS e latências média, mediana e p95;
+   - repetibilidade do mesmo vídeo/configuração.
+5. Não use “acurácia” de contagem sem definir exatamente sua fórmula e comportamento quando a referência for zero.
+6. Gere relatório agregado em HTML/CSV com resultados por exercício, condição de captura e dispositivo.
+7. Diferencie falha de modelo, captura inadequada, regra incorreta e erro de anotação.
+8. Escreva testes das fórmulas com casos conhecidos.
+9. Inclua orientação de consentimento, minimização de dados e não versionamento dos vídeos.
+
+CRITÉRIOS DE ACEITE
+
+- Ferramenta calcula métricas somente a partir de predições e rótulos existentes.
+- Casos sem anotação são recusados ou marcados, nunca preenchidos automaticamente.
+- Fórmulas possuem testes numéricos conhecidos.
+- Relatório permite rastrear cada métrica aos vídeos avaliados.
+```
+---
+12. Etapa 10 — Consolidação, reprodução e entrega
+```text
+Considere integralmente o Prompt-base e o código concluído nas etapas anteriores.
+
+Execute somente a ETAPA 10: consolidar o projeto para demonstração e avaliação acadêmica.
+
+TAREFAS
+
+1. Faça auditoria de código morto, duplicações, dependências não usadas e configurações hardcoded.
+2. Execute a suíte completa de testes e lint.
+3. Faça smoke tests em CPU e, se disponível, GPU.
+4. Registre versões exatas do ambiente validado sem criar uma combinação incompatível.
+5. Atualize README com:
+   - objetivo e limitações;
+   - arquitetura;
+   - instalação CPU/GPU;
+   - obtenção dos pesos;
+   - execução por CLI e Streamlit;
+   - formatos de entrada e saída;
+   - solução de problemas;
+   - execução dos testes;
+   - reprodução da validação.
+6. Inclua comandos de inicialização adequados ao sistema operacional validado.
+7. Gere um pacote de demonstração sem vídeos pessoais, banco local, segredos ou checkpoints redistribuídos indevidamente.
+8. Crie docs/demo_script.md com roteiro curto de apresentação:
+   - problema;
+   - captura;
+   - estimativa de pose;
+   - sinais e estados;
+   - resultado e evidências;
+   - validação;
+   - limitações.
+9. Produza uma lista final de funcionalidades concluídas, parciais e futuras com evidência do repositório.
+10. Não altere resultados experimentais para torná-los mais favoráveis.
+
+CRITÉRIOS DE ACEITE
+
+- Um avaliador consegue instalar e executar seguindo apenas o README.
+- Projeto inicia por CLI e Streamlit.
+- Demonstração usa processamento real.
+- Testes passam no ambiente documentado.
+- Resultados experimentais são reproduzíveis e rastreáveis.
+- Limitações monoculares e experimentais estão visíveis no produto e na documentação.
+```
+---
+13. Prompt curto para continuar entre etapas
+Use este texto depois de cada entrega aprovada:
+```text
+Revise a entrega da etapa anterior do IronForge. Primeiro confirme, com comandos e testes, se todos os critérios de aceite foram realmente atendidos. Corrija apenas problemas relacionados à etapa já executada. Depois implemente somente a próxima etapa prevista no plano, seguindo integralmente o Prompt-base. Ao final, apresente evidências de execução e pare antes da etapa seguinte.
+```
+---
+14. Prompt de correção quando uma etapa falhar
+```text
+Não avance de etapa. Diagnostique a falha atual do IronForge a partir do erro reproduzido e do estado real do repositório. Apresente a causa-raiz apoiada em evidências, implemente a menor correção segura, adicione um teste de regressão quando aplicável e execute novamente os critérios de aceite da etapa. Não substitua RTMPose por dados simulados e não silencie a falha com try/except genérico.
+```
+---
+Decisões estratégicas incorporadas ao prompt
+Núcleo antes da interface: reduz o risco de terminar com telas funcionais e análise científica fictícia.
+Processamento offline no MVP: é suficiente para o método descrito e reduz complexidade; tempo real pode ser extensão futura.
+Streamlit mais CLI: Streamlit acelera a demonstração, enquanto a CLI preserva reprodutibilidade e testabilidade.
+RTMPose atrás de uma interface: permite testar o domínio sem carregar o modelo e trocar configuração/checkpoint sem reescrever o sistema.
+Limiares configuráveis e rastreáveis: tornam as regras auditáveis e evitam tratar aproximações como verdades clínicas.
+Agachamento e barra fixa apenas: mantém o escopo coerente com resumo e metodologia do documento.
+FPS configurável: uma redução rígida para 6 FPS pode perder extremos do movimento e distorcer cadência.
+Ausência de detector da barra explicitada: keypoints corporais não localizam automaticamente o equipamento; o sistema não deve alegar algo que não mediu.
+Validação como módulo do produto: possibilita calcular resultados do TCC sem planilhas manuais desconectadas do pipeline.
+Referências técnicas oficiais para conferência durante a implementação
+MMPose — documentação de instalação: https://mmpose.readthedocs.io/en/latest/installation.html
+MMPose — interface de inferência: https://mmpose.readthedocs.io/en/latest/user_guides/inference.html
+MMPose — compatibilidade e perguntas frequentes: https://mmpose.readthedocs.io/en/latest/faq.html
+MMPose — Model Zoo: https://mmpose.readthedocs.io/en/latest/model_zoo.html
+MMPose — implantação de modelos: https://mmpose.readthedocs.io/en/latest/user_guides/how_to_deploy.html
+Repositório oficial MMPose: https://github.com/open-mmlab/mmpose
